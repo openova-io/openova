@@ -137,6 +137,10 @@ spec:
             # The proxy's own limit of 15 minutes is shorter than a code by mail may
             # take. Whoever still comes too late reads what to do.
             - --cookie-csrf-expire=1h
+            # A person who signed out is refused at the first request after this
+            # time, as in bp-oidc-gate. Keep it below access.token.lifespan of the
+            # client hubble-ui.
+            - --cookie-refresh=5m
             - --custom-templates-dir=/etc/openova/pages
             # The log holds no request address: its query can carry a one-time code
             # or a token. The first format is the program's default without

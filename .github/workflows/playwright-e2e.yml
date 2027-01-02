@@ -258,6 +258,7 @@ jobs:
           - cloud-nav
           - cloud-shell
           - continuum-dr-section
+          - credentials-step
           - fleet-dashboard
           - install-flow
           - k8s-stream

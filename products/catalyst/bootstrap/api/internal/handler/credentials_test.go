@@ -296,7 +296,7 @@ func TestCallSites_StampTheInstallationOrRefuse(t *testing.T) {
 	} else {
 		stamped("operator's sweep with no record", sweep)
 	}
-	if name, err := provisioner.RecordInstallation(context.Background(), "huawei", ""); err != nil || name != "test-installation" {
+	if name, err := provisioner.RecordInstallation(context.Background(), "huawei", "", ""); err != nil || name != "test-installation" {
 		t.Errorf("retry: %q, %v; want test-installation", name, err)
 	}
 

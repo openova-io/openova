@@ -1,0 +1,14 @@
+0.0.0.0 doubleclick.net
+0.0.0.0 google-analytics.com
+0.0.0.0 googletagmanager.com
+0.0.0.0 googletagservices.com
+0.0.0.0 facebook.com
+0.0.0.0 connect.facebook.net
+0.0.0.0 scorecardresearch.com
+0.0.0.0 quantserve.com
+0.0.0.0 outbrain.com
+0.0.0.0 taboola.com
+0.0.0.0 criteo.com
+0.0.0.0 adnxs.com
+0.0.0.0 pubmatic.com
+0.0.0.0 rubiconproject.com

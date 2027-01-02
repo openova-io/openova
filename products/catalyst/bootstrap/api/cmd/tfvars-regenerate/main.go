@@ -5,6 +5,7 @@
 // Usage: tfvars-regenerate -record <deployment record> -dir <working directory> [-providers <dir>]
 //
 //	tfvars-regenerate -record <deployment record> -groups
+//	tfvars-regenerate -record <deployment record> -dir <working directory> -kept <directory> -run <group> [-providers <dir>] -- <command>...
 //
 // The record is the deployment's <id>.json in the engine's deployments
 // directory. The directory holds tofu.auto.tfvars.json, the variables file the
@@ -25,9 +26,17 @@
 // suffix of its working directory ("-" for the first group, which has none)
 // and its provider. It writes nothing.
 //
+// No file holds a key of a cloud (ADR-0080): a tofu command gets the keys, and
+// the key of the encrypted state, by its environment. -run becomes the command
+// after -- in the copy of the group's directory (a suffix that -groups prints),
+// with that environment; it writes no file. -kept is the first group's own
+// directory in the engine: the copy's file is already written again. The keys
+// of each cloud come from the secret store while it keeps them, else from the
+// kept file, else from the parent's own access (cloudKeys).
+//
 // The request is the record's: every field that the record holds comes from
 // it. A record holds every field of the request but the credentials; those
-// are read from the kept file, under the key that writeTfvars writes each one
+// that are no key of a cloud are read from the kept file, under the key that writeTfvars writes each one
 // to, the way the wipe reads the cloud credentials back from it. The
 // credentials are not named: a string field that the record does not give
 // back is one, and its key is found by writing a probe file with writeTfvars
@@ -59,7 +68,8 @@
 // " (group <suffix>)" for a group other than the first. No value is printed, because the file holds credentials. Exit codes: 0 the file
 // was written; 2 usage error, the reader of the parent's variables document is
 // not wired, or the record, the kept file or that document cannot be read;
-// 3 the engine refused the request or could not write the file.
+// 3 the engine refused the request, a key of a cloud is in no place, or the file
+// could not be written. -run ends with the exit code of its command.
 package main
 
 import (
@@ -78,6 +88,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -112,6 +123,7 @@ type kept struct {
 }
 
 func main() {
+	modelkeys.UseInstallKeys() // the secret store of the engine, whose Pod this runs in
 	os.Exit(start(jobauth.InCluster, os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -144,11 +156,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dir := fs.String("dir", "", "a copy of the deployment's working directory, holding "+tfvarsName)
 	list := fs.Bool("groups", false, "print the provider groups of the record and write nothing")
 	packs := fs.String("providers", provisioner.ProvidersDir, "the providers directory whose cloud profiles and module contract the engine reads")
+	group := fs.String("run", "", "become the command after -- in the copy of this provider group (a suffix that -groups prints), with the cloud's keys")
+	keptDir := fs.String("kept", "", "with -run: the first group's own working directory, where the engine keeps it")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *recordPath == "" || (*dir == "") != *list || *packs == "" || fs.NArg() != 0 {
-		return fail(2, "usage: tfvars-regenerate -record <deployment record> (-dir <working directory> [-providers <dir>] | -groups)")
+	if *recordPath == "" || (*dir == "") != *list || *packs == "" || (*group != "") != (fs.NArg() != 0) || (*group != "") != (*keptDir != "") || *group != "" && *list {
+		return fail(2, "usage: tfvars-regenerate -record <deployment record> (-dir <working directory> [-kept <directory> -run <group>] [-providers <dir>] [-- <command>...] | -groups)")
 	}
 	provisioner.ProvidersDir = *packs
 	var rec store.Record
@@ -171,7 +185,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	dirs := provisioner.GroupDirs(filepath.Clean(*dir), req)
+	from := *dir
+	if *group != "" {
+		from = *keptDir
+	}
+	dirs := provisioner.GroupDirs(filepath.Clean(from), req)
 	before := make([]map[string]any, len(dirs))
 	for i, d := range dirs {
 		if err := readJSON(filepath.Join(d, tfvarsName), &before[i]); err != nil {
@@ -188,9 +206,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(2, "the parent's variables document: %v", err)
 	}
-	req, err = rebuild(ctx, rec, k, before, &provisioner.OwnDocResult{Own: own, Found: found})
+	req, err = rebuild(ctx, rec, k, dirs, before, &provisioner.OwnDocResult{Own: own, Found: found})
 	if err != nil {
 		return fail(3, "%v", err)
+	}
+	if *group != "" {
+		return fail(3, "run in the group %s: %v", *group, runKeyed(req, suffixes, *group, filepath.Clean(*dir), fs.Args()))
 	}
 	if err := write(ctx, dirs, before, req); err != nil {
 		return fail(3, "write %s: %v", tfvarsName, err)
@@ -225,8 +246,9 @@ func write(ctx context.Context, dirs []string, before []map[string]any, req prov
 // rebuild is the request that the command writes the file for: the record's,
 // completed from the kept file, validated as Provision validates it. doc is
 // the one read of the parent's own variables document that every file of the
-// request is written from; files are the kept files, one per provider group.
-func rebuild(ctx context.Context, rec store.Record, k kept, files []map[string]any, doc *provisioner.OwnDocResult) (provisioner.Request, error) {
+// request is written from; files are the kept files, one per provider group, in
+// the directories dirs.
+func rebuild(ctx context.Context, rec store.Record, k kept, dirs []string, files []map[string]any, doc *provisioner.OwnDocResult) (provisioner.Request, error) {
 	req := fromRecord(rec)
 	fill(&req, k)
 	req.OwnDoc = doc
@@ -234,7 +256,8 @@ func rebuild(ctx context.Context, rec store.Record, k kept, files []map[string]a
 		// CLD-162: a record from before the installation values became inputs
 		// of the module names none: the one the server's configuration names,
 		// else the single document of the pack on the parent.
-		name, _, err := provisioner.DeploymentInstallation(ctx, provisioner.ResolveProvider(&req), "")
+		home := provisioner.ResolveProvider(&req)
+		name, _, err := provisioner.DeploymentInstallation(ctx, home, req.CloudAccount(home), "")
 		if err != nil {
 			return req, fmt.Errorf("the installation of the record: %v", err)
 		}
@@ -246,6 +269,9 @@ func rebuild(ctx context.Context, rec store.Record, k kept, files []map[string]a
 	}
 	if err := find(); err != nil {
 		return req, fmt.Errorf("find the keys of the credentials: %v", err)
+	}
+	if err := cloudKeys(ctx, &req, dirs, files); err != nil {
+		return req, err
 	}
 	if err := req.Validate(); err != nil {
 		return req, fmt.Errorf("the engine refuses the request of the record: %v", err)

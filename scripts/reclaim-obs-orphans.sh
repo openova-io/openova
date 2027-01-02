@@ -29,7 +29,9 @@
 #               one environment at a time (founder 2026-07-15, #5111) means
 #               the live env changes every cycle — a baked-in stem (the old
 #               hw240 hard-code) goes stale and protects a dead env's buckets.
-#   HW_TFVARS   tofu.auto.tfvars.json carrying Huawei AK/SK and the cloud API:
+#   TF_VAR_huawei_access_key, TF_VAR_huawei_secret_key   the cloud's key: the
+#               file of an installation holds none (ADR-0080).
+#   HW_TFVARS   tofu.auto.tfvars.json carrying the cloud API:
 #               cloud_api_domain and regions[0].cloud_region, required, no default
 #               (scripts/cloud-api-inputs.sh).
 #
@@ -75,10 +77,10 @@ import xml.etree.ElementTree as ET
 from email.utils import formatdate
 
 t = json.load(open(sys.argv[1]))
-AK = t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak')
-SK = t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
+AK = t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak') or os.environ.get('TF_VAR_huawei_access_key')
+SK = t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk') or os.environ.get('TF_VAR_huawei_secret_key')
 if not AK or not SK:
-    print("no Huawei AK/SK in tfvars — refusing to continue", file=sys.stderr); sys.exit(2)
+    print("no Huawei AK/SK in tfvars or TF_VAR_huawei_access_key/_secret_key — refusing to continue", file=sys.stderr); sys.exit(2)
 ENDPOINT = sys.argv[2]
 DRY = os.environ.get("DRY_RUN") == "1"
 PROT = [p for p in re.split(r'[,\s]+', os.environ.get("PROTECT_UNION", "")) if p]

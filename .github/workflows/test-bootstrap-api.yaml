@@ -102,6 +102,8 @@ on:
       - 'scripts/check-agent-installable.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
+      # The test of cmd/cloud-tenant-check reads the installation document the guide shows (CLD-604).
+      - 'docs/RUNBOOKS.md'
       - 'core/controllers/organization/internal/gitops/**'
       - 'core/controllers/pkg/orgsignin/**'
       - 'platform/*/chart/**'
@@ -151,6 +153,8 @@ on:
       - 'scripts/check-agent-installable.sh'
       - 'infra/providers/_contract/**'
       - 'infra/providers/*/profile.yaml'
+      # The test of cmd/cloud-tenant-check reads the installation document the guide shows (CLD-604).
+      - 'docs/RUNBOOKS.md'
       - 'core/controllers/organization/internal/gitops/**'
       - 'core/controllers/pkg/orgsignin/**'
       - 'platform/*/chart/**'

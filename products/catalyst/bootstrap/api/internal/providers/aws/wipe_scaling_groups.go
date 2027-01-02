@@ -35,6 +35,12 @@ const (
 	scalingPause = 10 * time.Second
 )
 
+// poolKinds are the kinds that removeScaling reads.
+var poolKinds = []string{groupKind, templateKind}
+
+// errTemplatesUnread: the groups of the region were read and the templates not.
+var errTemplatesUnread = errors.New("the launch templates cannot be read")
+
 // scalingObject is a scaling group or a launch template of the deployment.
 type scalingObject struct {
 	id     string // what a delete names: the name of a group, the id of a template
@@ -74,11 +80,22 @@ type templatesAnswer struct {
 // deployment in every cloud region of the record and writes what it removed
 // into out, and what is left or could not be read. It reports whether it read
 // every list to its end and none is left. It runs after the destroy, whatever
-// that answered, and has the last word about both kinds.
+// that answered, and has the last word about both kinds: a kind counts as read
+// when the last list of every region answered.
 func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string)) bool {
 	fail := func(msg string) {
 		out.Errors = append(out.Errors, msg)
 	}
+	unread := map[string]bool{}
+	defer func() {
+		for _, kind := range poolKinds {
+			if unread[kind] {
+				out.KindsNotRead = append(out.KindsNotRead, kind)
+			} else {
+				out.KindsRead = append(out.KindsRead, kind)
+			}
+		}
+	}()
 	var regions []string
 	for _, r := range spec.Recorded.Regions {
 		regions = appendNew(regions, strings.TrimSpace(r.CloudRegion))
@@ -89,13 +106,15 @@ func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, o
 	}
 	if err != nil {
 		fail("scaling groups and launch templates not verified: " + err.Error())
+		unread[groupKind], unread[templateKind] = true, true
 		return false
 	}
 	clean := true
 	for _, region := range regions {
 		deleted, left, err := p.removeScalingIn(ctx, c, region, spec.DeploymentID)
 		clean = clean && err == nil && len(left[groupKind])+len(left[templateKind]) == 0
-		for _, kind := range []string{groupKind, templateKind} {
+		for _, kind := range poolKinds {
+			unread[kind] = unread[kind] || err != nil && !errors.Is(err, errTemplatesUnread)
 			for _, id := range deleted[kind] {
 				out.ProviderPurge[kind] = appendNew(out.ProviderPurge[kind], id)
 			}
@@ -111,6 +130,7 @@ func (p *Provider) removeScaling(ctx context.Context, spec providers.WipeSpec, o
 			}
 		}
 		if err != nil {
+			unread[templateKind] = true
 			fail(fmt.Sprintf("%s: scaling groups and launch templates not verified: %v", region, err))
 		}
 	}
@@ -133,7 +153,7 @@ func (p *Provider) removeScalingIn(ctx context.Context, c credentials, region, d
 		}
 		templates, err := p.templatesOf(ctx, c, region, deploymentID)
 		if err != nil {
-			return deleted, left, fmt.Errorf("the launch templates cannot be read: %w", err)
+			return deleted, left, fmt.Errorf("%w: %w", errTemplatesUnread, err)
 		}
 		left = map[string]map[string]string{groupKind: {}, templateKind: {}}
 		for kind, found := range map[string][]scalingObject{groupKind: groups, templateKind: templates} {

@@ -20,6 +20,8 @@ package gitops
 // by object.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -91,6 +93,24 @@ type OrgTenantInputs struct {
 	// an empty host renders no host and port (MAIL_MODE local or none).
 	RealmSMTPHost string
 	RealmSMTPPort string
+	// Form names what an upgrade of the platform may change in every sign-in
+	// (OrgSignInForm); the release carries it as OrgSignInFormAnnotation.
+	Form string
+	// KeepSignIn leaves the release in Git as it is, or absent: it is not this
+	// Organization's turn to change (sign_in_turn.go of package controller).
+	KeepSignIn bool
+}
+
+// OrgSignInFormAnnotation tells a release of the current form from an older one.
+const OrgSignInFormAnnotation = "openova.io/sign-in-form"
+
+// OrgSignInForm is a digest of what the sign-ins of all Organizations have in
+// common: the template, the chart version, the stage of the secret store and the
+// mail relay. It changes with an upgrade and not with one Organization.
+func OrgSignInForm(t OrgTenantInputs, listenerStage string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{orgTenantKeycloakTemplate,
+		t.KeycloakChartVersion, listenerStage, t.RealmSMTPHost, t.RealmSMTPPort}, "\x00")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // orgTenantView is what the two templates read: the inputs plus the derived
@@ -144,9 +164,12 @@ func addOrgTenant(files map[string]string, view *renderView, in Inputs) error {
 		return err
 	}
 	view.Tenant = t
-	files[SharedHostAppsDir+"/"+OrgTenantKeycloakDoc] = orgTenantKeycloakTemplate
 	files[SharedHostAppsDir+"/"+OrgTenantCertificateDoc] = orgTenantCertificateTemplate
-	home := append(append([]string(nil), view.HostAppsResources...), OrgTenantKeycloakDoc, OrgTenantCertificateDoc)
+	home := append(append([]string(nil), view.HostAppsResources...), OrgTenantCertificateDoc)
+	if !in.OrgTenant.KeepSignIn {
+		files[SharedHostAppsDir+"/"+OrgTenantKeycloakDoc] = orgTenantKeycloakTemplate
+		home = append(home, OrgTenantKeycloakDoc)
+	}
 	view.HomeHostAppsResources = sortedResources(home)
 	files[SharedHostAppsDir+"/kustomization.yaml"] = homeHostAppsKustomizationTemplate
 	return nil
@@ -179,6 +202,9 @@ metadata:
   # would); the Organization's deletion removes it with its namespace.
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
+{{- if .Tenant.Form }}
+    openova.io/sign-in-form: {{ quote .Tenant.Form }}
+{{- end }}
 spec:
   interval: 10m
   chart:
@@ -189,11 +215,20 @@ spec:
         kind: HelmRepository
         name: bp-keycloak
         namespace: flux-system
+  # A release that failed (no room, a node away) is tried again by itself, in
+  # place: nothing is uninstalled, so the realm stays. What waits for the sign-in
+  # goes on without a hand.
   install:
     timeout: 15m
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   upgrade:
     timeout: 15m
     cleanupOnFail: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   valuesFrom:
     - kind: Secret
       name: org-tenant-smtp-credentials

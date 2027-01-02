@@ -15,7 +15,8 @@
 //
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
 // pins, save an unlisted Blueprint that says its image is not built
-// (unbuilt.go); every image of each chart rendered with helm template once per value
+// (unbuilt.go), and every chart of the register of charts that another
+// repository builds, each with the digests its entry holds (external.go); every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
 // and once more per value set with the values documents its valuesFrom reads
 // that the shared kit holds merged under them (layers.go: the mesh layer turns
@@ -175,7 +176,7 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 		}
 	}
 	keep := func(p string) bool {
-		return strings.HasPrefix(p, kitDir+"/") || strings.HasPrefix(p, "infra/providers/") || inCatalog(p) || named[p] || p == nodeContentManifest
+		return strings.HasPrefix(p, kitDir+"/") || strings.HasPrefix(p, "infra/providers/") || inCatalog(p) || named[p] || p == nodeContentManifest || p == externalRegister
 	}
 	tree, err := os.MkdirTemp("", "release-build-src-")
 	if err != nil {
@@ -296,6 +297,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	registered, err := externalsByRef(in, v)
+	if err != nil {
+		return nil, err
+	}
 	jobs := map[string]*chartJob{}
 	for _, s := range kit.slots {
 		if jobs[s.chart.String()] == nil {
@@ -326,7 +331,15 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		j := jobs[key]
 		j.later = m.below(v["REGISTRY_PATH_RELEASE"])
 		from := d
-		if c, ok := in.publishes[j.key()]; ok {
+		e, external := registered[key]
+		if external {
+			art, err := e.take(ctx, &from, m, j, in.judge, v["REGISTRY_PATH_CHARTS"])
+			if err != nil {
+				problems = append(problems, err.Error())
+				continue
+			}
+			arts = append(arts, art)
+		} else if c, ok := in.publishes[j.key()]; ok {
 			from.fetch = func(ctx context.Context, _ ref, dst string) (string, error) {
 				return fetchCutChart(ctx, in.repo, c, dst)
 			}
@@ -348,6 +361,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		found, err := chartImages(ctx, from, j, filepath.Join(work, strconv.Itoa(n)))
 		if err != nil {
 			problems = append(problems, j.where+": "+err.Error())
+		} else if external {
+			problems = append(problems, e.judgeImages(ctx, d, m, found)...)
 		}
 		images = append(images, found...)
 		if len(j.slots) > 0 {

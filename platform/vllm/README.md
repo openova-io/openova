@@ -33,7 +33,7 @@ every value `blueprint.yaml`'s configSchema refuses.
 |-----|---------|
 | `model.source`, `model.revision`, `model.servedName` | the one model and the name a request gives; an `oci://` model sets `revision: ""` (in a Kustomize patch `null` deletes the key, the chart's `hf://` commit comes back and the chart refuses it) |
 | `model.contextLength`, `model.toolCallParser`, `model.quantization` | longest prompt plus answer; vLLM's tool-call parser (`hermes`, `mistral`, `llama3_json`, ...); `""`, `fp8` or `awq` |
-| `gpu.count`, `gpu.pool`, `gpu.memoryUtilization` | GPUs of the one Pod (tensor parallel), the pool matched on node label `catalyst.openova.io/pool`, the share of GPU memory |
+| `gpu.count`, `gpu.pool`, `gpu.memoryUtilization` | GPUs of the one Pod (tensor parallel), the pool matched on node label `catalyst.openova.io/pool` (`""`: any node that offers the GPUs), the share of GPU memory |
 | `cache.sizeGi`, `cache.storageClass` | the model cache claim |
 | `startup.loadSeconds` | how long the model takes to load |
 | `apiKey.secretProviderClass` | mounts ONE file, `config.yaml`, holding the line `api-key: "<key>"`; the server reads it with `--config` and then refuses a request without `Authorization: Bearer <key>`. The model gateway sends no key to its `selfhosted` back end yet, so a key refuses the gateway until it does |
@@ -45,10 +45,14 @@ every value `blueprint.yaml`'s configSchema refuses.
 
 Slot 39 (`clusters/_template/bootstrap-kit/39-bp-vllm.yaml`) installs the release
 `vllm` in namespace `vllm` with `fullnameOverride: vllm`, so the gateway reaches
-`http://vllm.vllm.svc.cluster.local:8000`. The kit installs it switched off
-(`enabled: false`), as a release without a server; a Sovereign that serves a
-model sets `enabled: true`, `gpu.count`, `gpu.pool` and the model in its overlay,
-and `apiKey.secretProviderClass` only once the gateway sends the key.
+`http://vllm.vllm.svc.cluster.local:8000`. The switch is the kit key
+`MODEL_PLANE_CHAT`, default `false`: a release without a server. The request that
+creates the Sovereign sets it (`"kitKeys": {"MODEL_PLANE_CHAT": "true"}`) and is
+refused unless the primary region has workers whose flavor states `accelerators`
+in the cloud profile. The slot takes one GPU of any node that offers one and
+serves the chart's default model; an overlay may set another `gpu.count`,
+`gpu.pool` or model, and `apiKey.secretProviderClass` only once the gateway sends
+the key.
 
 ## Function test
 

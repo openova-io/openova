@@ -276,9 +276,9 @@ resources:
   - 30-trivy.yaml
   - 31-falco.yaml
   - 34-velero.yaml
-  # bp-vllm (slot 39) — one chat model served by vLLM. The kit installs it
-  # switched off: the namespace and a release without a server. The head of the
-  # slot file names what an overlay sets to serve a model.
+  # bp-vllm (slot 39) — one chat model served by vLLM on an accelerator.
+  # Its server renders in the primary region where MODEL_PLANE_CHAT is true;
+  # everywhere else the release holds no server.
   - 39-bp-vllm.yaml
   # bp-bge (slot 42, PRD-208) — embeddings and reranking on CPU, the task back
   # ends embedding and rerank of slot 81, in namespace model-serving. Its

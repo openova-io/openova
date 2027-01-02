@@ -425,8 +425,8 @@ type PerOrgRealmStatus struct {
 
 	// LastError carries the most recent failure message when State=Failed. With
 	// State=Ready it is why the last look at the realm failed, or the regions
-	// whose applications cannot be registered yet.
-	// Truncated to 1024 chars to keep the CR under the etcd cap.
+	// whose applications cannot be registered yet, and the accounts that wait
+	// for a person. At most 4096 characters, whole sentences.
 	LastError string `json:"lastError,omitempty"`
 }
 

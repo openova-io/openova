@@ -28,6 +28,16 @@ type simGroupKC struct {
 	refuse     string // a request whose "METHOD path" starts with it answers 403
 	pagesRead  int
 	unverified map[string]bool // the addresses whose account has not proven them
+	program    string          // the address of the account of the client "robot"
+}
+
+// user is the account with the address.
+func (s *simGroupKC) user(email string) kcUser {
+	u := kcUser{ID: s.users[email], Email: email, EmailVerified: !s.unverified[email]}
+	if s.program != "" && email == s.program {
+		u.Username = "service-account-robot"
+	}
+	return u
 }
 
 func (s *simGroupKC) emailOf(id string) string {
@@ -60,16 +70,19 @@ func (s *simGroupKC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("max"))
 		out := []kcUser{}
 		for i := first; i < len(s.members) && i < first+limit; i++ {
-			out = append(out, kcUser{ID: s.users[s.members[i]], Email: s.members[i], EmailVerified: !s.unverified[s.members[i]]})
+			out = append(out, s.user(s.members[i]))
 		}
 		answer(out)
 	case r.Method == http.MethodGet && path == "/users":
 		out := []kcUser{}
-		if id, ok := s.users[r.URL.Query().Get("email")]; ok && r.URL.Query().Get("exact") == "true" {
-			email := r.URL.Query().Get("email")
-			out = append(out, kcUser{ID: id, Email: email, EmailVerified: !s.unverified[email]})
+		if email := r.URL.Query().Get("email"); s.users[email] != "" && r.URL.Query().Get("exact") == "true" {
+			out = append(out, s.user(email))
 		}
 		answer(out)
+	case r.Method == http.MethodGet && path == "/clients":
+		answer([]map[string]any{{"id": "c1", "clientId": "robot", "serviceAccountsEnabled": true}})
+	case r.Method == http.MethodGet && path == "/clients/c1/service-account-user":
+		answer(s.user(s.program))
 	case r.Method == http.MethodPost && path == "/users":
 		s.writes++
 		var u map[string]any
@@ -193,6 +206,30 @@ func TestEnsureGroupMembers_AMemberWithAnAddressNotProvenLeaves(t *testing.T) {
 	}
 	if !slices.Equal(s.members, []string{"stays@acme.example"}) {
 		t.Errorf("members = %v, want the account without a proven address gone", s.members)
+	}
+}
+
+// The account of a program that carries an owner's address gets no owner's
+// right, and loses one it has: a program is no person of the list.
+func TestEnsureGroupMembers_AProgramIsNoOwner(t *testing.T) {
+	t.Parallel()
+	for name, members := range map[string][]string{"it is no member": nil, "it is a member already": {"owner@acme.example"}} {
+		s, kc := newSimGroupKC(t, members...)
+		s.users["owner@acme.example"] = "id-robot"
+		s.program = "owner@acme.example"
+		err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"owner@acme.example", "other@acme.example"})
+		if !errors.Is(err, errProgramsAddress) || !strings.Contains(err.Error(), "owner@acme.example") {
+			t.Errorf("%s: error = %v, want the refusal with the address", name, err)
+		}
+		if !slices.Equal(s.members, []string{"other@acme.example"}) {
+			t.Errorf("%s: members = %v, want the other owner alone", name, s.members)
+		}
+	}
+	// Keycloak does not say whose account it is: a member stays.
+	s, kc := newSimGroupKC(t, "owner@acme.example")
+	s.program, s.refuse = "owner@acme.example", "GET /admin/realms/sovereign/clients"
+	if err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"owner@acme.example"}); err == nil || s.writes != 0 {
+		t.Errorf("the client could not be read: error = %v, writes %d; want an error and no write", err, s.writes)
 	}
 }
 

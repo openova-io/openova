@@ -65,14 +65,36 @@ const (
 type paging int
 
 const (
-	byMarker paging = iota // marker = the id of the last item read, a key pair's name
-	byPage                 // offset = the page number, the first is 1
-	byOffset               // offset = the number of items read
-	byLink                 // the query of the answer's links.next, null on the last page
+	byMarker     paging = iota // marker = the id of the last item read, a key pair's name
+	byPage                     // offset = the page number, the first is 1
+	byOffset                   // offset = the number of items read
+	byLink                     // the query of the answer's links.next, null on the last page
+	byOffset100                // byOffset, for a service that gives at most 100 items a page
+	byPageNumber               // page = the page number, the first is 1, and pagesize
+	unpaged                    // one answer holds the whole list
 )
 
 // leftoverPageSize is the page size asked of every call that takes one.
 const leftoverPageSize = 200
+
+// size is the page size a listing asks for.
+func (p paging) size() int {
+	if p == byOffset100 || p == byPageNumber {
+		return 100
+	}
+	return leftoverPageSize
+}
+
+// optionalServices are the services that a cloud may not offer, with the note of
+// the report: where the gateway publishes none (noSuchAPI), there is nothing to
+// list. Of a service every cloud has, the same answer is a failed list.
+var optionalServices = map[string]string{
+	"iam": noIdentityNote,
+	"ims": "this cloud has no image API: nothing to list",
+	"cce": "this cloud has no managed cluster API: nothing to list",
+	"rds": "this cloud has no database API: nothing to list",
+	"waf": "this cloud has no web application firewall API: nothing to list",
+}
 
 const (
 	noIdentityNote = "this cloud has no identity API: nothing to list"
@@ -85,6 +107,8 @@ const (
 type sweepScope struct {
 	deploymentScope
 	dep8 string
+	// ids are the objects of the deployment in the earlier lists of a kind (readLists).
+	ids map[string]bool
 }
 
 // own reports whether a name is the deployment's. The scope never selects a
@@ -196,14 +220,14 @@ func noSuchAPI(status int, body []byte) bool {
 
 // listPage runs one listing call and returns its items, the answer's own
 // count, -1 when it gives none, and its links, nil when it gives none. A cloud
-// without an identity API answers the iam service with errNoIdentityAPI.
+// that does not offer one of optionalServices answers with errNotOffered.
 func listPage(client *http.Client, hw hwCreds, service, url, key string) ([]map[string]any, int, json.RawMessage, error) {
 	body, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	if service == "iam" && noIdentityAPI(status, body) {
-		return nil, 0, nil, errNoIdentityAPI
+	if optionalServices[service] != "" && noSuchAPI(status, body) {
+		return nil, 0, nil, errNotOffered
 	}
 	if status != http.StatusOK {
 		return nil, 0, nil, fmt.Errorf("status %d: %s", status, snippet(body, 240))
@@ -221,7 +245,10 @@ func listPage(client *http.Client, hw hwCreds, service, url, key string) ([]map[
 		return nil, 0, nil, fmt.Errorf("decode %q: %w", key, err)
 	}
 	count := -1
-	if c, ok := top["count"]; ok && json.Unmarshal(c, &count) != nil {
+	for _, name := range []string{"count", "total_count", "total"} {
+		if c, ok := top[name]; ok && json.Unmarshal(c, &count) == nil {
+			break
+		}
 		count = -1
 	}
 	return items, count, top["links"], nil
@@ -249,25 +276,35 @@ func nextLink(links json.RawMessage) (url.Values, error) {
 	return next.Query(), nil
 }
 
-var errNoIdentityAPI = errors.New(noIdentityNote)
+var errNotOffered = errors.New("this cloud does not offer the service")
 
 // listItems reads the whole list of one kind, failing closed, and returns its
 // items and the note of the report.
 func listItems(ctx context.Context, client *http.Client, hw hwCreds, l leftoverListing) ([]map[string]any, string, error) {
-	base := endpointFor(l.service, hw.Region, hw.Domain) + strings.ReplaceAll(l.path, "{p}", hw.ProjectID)
+	path, fixed, _ := strings.Cut(l.path, "?")
+	base := endpointFor(l.service, hw.Region, hw.Domain) + strings.ReplaceAll(path, "{p}", hw.ProjectID)
 	var all []map[string]any
 	seen := map[string]bool{}
-	query := url.Values{"limit": {strconv.Itoa(leftoverPageSize)}}
-	if l.paging == byLink {
-		query = url.Values{}
+	query, err := url.ParseQuery(fixed)
+	if err != nil {
+		return nil, "", err
+	}
+	size := l.paging.size()
+	switch l.paging {
+	case byLink, unpaged:
+	case byPageNumber:
+		query.Set("page", "1")
+		query.Set("pagesize", strconv.Itoa(size))
+	default:
+		query.Set("limit", strconv.Itoa(size))
 	}
 	for page := 1; ; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
 		items, count, links, err := listPage(client, hw, l.service, base+"?"+query.Encode(), l.key)
-		if errors.Is(err, errNoIdentityAPI) {
-			return nil, noIdentityNote, nil
+		if page == 1 && errors.Is(err, errNotOffered) {
+			return nil, optionalServices[l.service], nil
 		}
 		if err != nil {
 			return nil, "", err
@@ -281,7 +318,7 @@ func listItems(ctx context.Context, client *http.Client, hw hwCreds, l leftoverL
 			seen[last] = true
 		}
 		all = append(all, items...)
-		end := len(items) < leftoverPageSize
+		end := len(items) < size || l.paging == unpaged
 		if l.paging == byLink {
 			next, err := nextLink(links)
 			if err != nil {
@@ -306,8 +343,10 @@ func listItems(ctx context.Context, client *http.Client, hw hwCreds, l leftoverL
 			query.Set("marker", last)
 		case byPage:
 			query.Set("offset", strconv.Itoa(page+1))
-		case byOffset:
+		case byOffset, byOffset100:
 			query.Set("offset", strconv.Itoa(len(all)))
+		case byPageNumber:
+			query.Set("page", strconv.Itoa(page+1))
 		}
 	}
 }

@@ -1,0 +1,22 @@
+# The values of the AWS provider pack for bp-system-upgrade-controller: the
+# document that the release of kit slot 04a
+# (clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml) reads
+# through an optional spec.valuesFrom entry, in every region. The release's own
+# values win over it.
+#
+# etcdSnapshotKey: the object storage of this pack has a key pair of its own, by
+# generation (aws_iam_access_key.obj in infra/providers/aws/main.tf), and first
+# boot writes the one in use into the k3s file of every control-plane node. The
+# next one must reach each of those files before the first one ends (ADR-0060,
+# decision 3). Until a new pair is published the Plan starts no Job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-values-bp-system-upgrade-controller
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    etcdSnapshotKey:
+      enabled: true

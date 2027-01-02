@@ -318,3 +318,10 @@ This section records where the first build of package B and of `roll-storage-nod
 6. The annotation `catalyst.openova.io/etcd-snapshot-key-loaded` can come up to twelve hours late. It is taken away before each change of the file, the way back included. Where it is missing nothing is known, and step 8 waits.
 
 The fingerprint in both annotations is a SHA-256 over the pair, not the HMAC of decision 4. The Job reads the pair from the secret store over TLS at every stage of the installation, and refuses an address that is not `https`.
+
+## Amended 2027-01-01
+
+Decision 3 says that the chart renders the Plan `etcd-snapshot-key` only where the object storage signs with the cloud key. It is now rendered on every pack that gives first boot a key pair of the object storage and whose kit installs `bp-system-upgrade-controller`: `aws`, whose storage has a key of its own, beside `huawei` and `hetzner`. The text above stays as it was decided.
+
+1. On `aws` a replacement of the cloud key still passes the snapshots by: it publishes no pair for them and waits for no node. The Plan starts no Job until a version of the storage key is published, and nothing publishes one yet. That belongs to the replacement of the storage key, which Consequences names as a task of its own.
+2. That replacement ends the old storage key only when every control-plane node of every region carries the fingerprint of the new pair in both annotations: in `catalyst.openova.io/etcd-snapshot-key`, set after an upload with the pair was seen in the bucket, and in `catalyst.openova.io/etcd-snapshot-key-loaded`, set once K3s was started with it. A node that is down, or whose mark is `changing` or missing, keeps the old key valid.

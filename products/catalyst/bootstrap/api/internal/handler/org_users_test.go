@@ -377,8 +377,8 @@ func TestOrgUsers_Create_KeycloakAnswersWithoutID(t *testing.T) {
 		{"201 without Location", kcDirect(kcAnswers{post: http.StatusCreated}), ""},
 		{"201 with a Location ending in a slash", kcDirect(kcAnswers{post: http.StatusCreated, location: usersURL}), ""},
 		{"201 with the id", kcDirect(kcAnswers{post: http.StatusCreated, location: usersURL + "kc-77"}), "kc-77"},
-		{"409 then a user without id", kcDirect(kcAnswers{post: http.StatusConflict, lookup: `[{"id":""}]`}), ""},
-		{"409 then the user", kcDirect(kcAnswers{post: http.StatusConflict, lookup: `[{"id":"kc-88"}]`}), "kc-88"},
+		{"409 then a user without id", kcDirect(kcAnswers{post: http.StatusConflict, lookup: `[{"id":"","username":"alice@acme.example"}]`}), ""},
+		{"409 then the user", kcDirect(kcAnswers{post: http.StatusConflict, lookup: `[{"id":"kc-88","username":"alice@acme.example"}]`}), "kc-88"},
 		{"a client answering no id and no error", kcNoID{}, ""},
 	}
 	for _, c := range cases {

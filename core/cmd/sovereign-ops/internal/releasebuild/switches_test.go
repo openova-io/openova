@@ -212,7 +212,11 @@ func renderings(s *slot, from, to int, seen map[string]bool) ([]map[string]inter
 // knownMissing are the images a switch adds and no release lists, by the switch,
 // each with its reason. An entry covers its switch and its images only, and it
 // is refused once the switch no longer adds the image unlisted.
-var knownMissing = map[string][]string{}
+var knownMissing = map[string][]string{
+	// leftOut of refs.go: too large to copy into every registry, fetched when
+	// it is used (core/controllers/pkg/release/ondemand.tsv).
+	"MODEL_PLANE_CHAT=true": {"/vllm/vllm-openai:"},
+}
 
 // added is an image that a rendering with a turned switch gives.
 type added struct {

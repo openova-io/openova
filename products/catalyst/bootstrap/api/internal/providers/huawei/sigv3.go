@@ -81,7 +81,9 @@ func signRequest(req *http.Request, creds hwCreds, body []byte) (string, error) 
 	if req.Header.Get("Host") == "" {
 		req.Header.Set("Host", req.URL.Host)
 	}
-	if body != nil && len(body) > 0 && req.Header.Get("Content-Type") == "" {
+	// Also without a body: the gateway of the firewall service refuses a GET that
+	// does not name a type (400 APIGW.0106, docs/ledger/plan/spikes/NET-253.md).
+	if req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
@@ -172,7 +174,7 @@ func canonicalHeaders(h http.Header) (string, string) {
 // returned by HCS endpoints:
 //
 //	{"error_msg":"...verify aksk signature fail, canonical_request:
-//	GET|/v1/<project>/publicips/||host:vpc.<region>.kom4dc...|x-sdk-
+//	GET|/v1/<project>/publicips/||host:vpc.<region>.<domain>|x-sdk-
 //	date:<ts>||host;x-sdk-date|<bodyHash>"}
 //
 // Note the trailing `/` after `publicips` in the server's expected

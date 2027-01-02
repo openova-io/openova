@@ -7,16 +7,19 @@
 #   precondition  the precondition of the package holds at the commit the branch was cut from
 #   acceptance    the acceptance commands of the package exit 0 on the merged result
 #   frozen-paths  no file of a closed, fix-only or frozen entry of docs/ledger/stability.yaml
-#                 changes against its policy, and an entry becomes frozen only with two gate records
+#                 changes against its policy, and an entry becomes frozen only with two gate records;
+#                 its last step refuses a repair that names no open task of the plan
 # The plan on main decides. Every job reads the plan at the base commit, never the copy in
 # the pull request, so a branch cannot change the commands that judge it. On a pull request
 # the checkout is the merge of main and the branch: HEAD^1 is main, HEAD^2 is the branch.
 # A pull request with "Work-Package: PLAN", and one that carries only a wrong report, have
 # nothing to run: for them the jobs precondition and acceptance say so and pass.
-# Only a work package is judged. A pull request whose branch is not wp/<ID> or
-# wrong/<ID>-rev<N> and whose body names no package is not one: the four jobs pass with the
-# notice "not a work package, not judged". A pull request that changes a file of the plan
-# itself is always judged; when it names no package it is judged as a plan change.
+# Only a work package is judged as one. A pull request whose branch is not wp/<ID> or
+# wrong/<ID>-rev<N> and whose body names no package is not one: the package rules pass with the
+# notice "not a work package, not judged". It is a repair, and its body names its task of the
+# plan in a line "Repair-Task: <ID>" (docs/PROTOCOL.md 11.4; tools/guards/cmd/repair-task).
+# A pull request that changes a file of the plan itself is always judged; when it names no
+# package it is judged as a plan change.
 # On a merge group every commit of the group is one pull request: its message is the body.
 name: work-package
 
@@ -35,6 +38,7 @@ env:
   PR_BODY: ${{ github.event.pull_request.body }}
   PR_BRANCH: ${{ github.head_ref }}
   PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+  PR_CREATED: ${{ github.event.pull_request.created_at }}
   GROUP_BASE: ${{ github.event.merge_group.base_sha }}
   GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
 
@@ -194,3 +198,14 @@ jobs:
               (cd tools/guards && go run ./cmd/first-boot-size ratchet -base "$commit^" -head "$commit" -body-file "$RUNNER_TEMP/body.txt")
             done
           fi
+      # FND-610: a repair is a task of the plan (docs/PROTOCOL.md 11.4). The head of tools/guards/cmd/repair-task
+      # says which pull requests need no line "Repair-Task: <ID>". One that was opened before this guard came to
+      # main is not refused: the step prints what it would say. A commit of a merge group has no such day, and its
+      # pull request was judged, so the step runs on pull requests only.
+      - name: A repair names its open task of the plan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/body.txt"
+          cd tools/guards
+          go run ./cmd/repair-task -base "$(git rev-parse HEAD^1)" -head "$(git rev-parse HEAD^2)" -body-file "$RUNNER_TEMP/body.txt" -branch "$PR_BRANCH" -author "$PR_AUTHOR" -opened "$PR_CREATED"

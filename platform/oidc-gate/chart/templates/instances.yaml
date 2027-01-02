@@ -296,6 +296,13 @@ spec:
             # The proxy's own limit of 15 minutes is shorter than a code by mail may
             # take. Whoever still comes too late reads what to do.
             - --cookie-csrf-expire=1h
+            # The cookie lives for a week and the proxy does not look at the
+            # session behind it by itself. It asks Keycloak for new tokens at the
+            # first request after this time: a person who signed out, or left a
+            # group, is refused then. Keep it below access.token.lifespan of the
+            # client above; once that token has ended, a session that Keycloak
+            # does not renew has to sign in again.
+            - --cookie-refresh=5m
             - --custom-templates-dir=/etc/openova/pages
             # The log holds no request address: its query can carry a one-time code
             # or a token. The first format is the program's default without

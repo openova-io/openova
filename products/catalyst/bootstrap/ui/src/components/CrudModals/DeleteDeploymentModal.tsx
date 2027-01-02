@@ -32,7 +32,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ModalShell } from './_shared'
 import { API_BASE } from '@/shared/config/urls'
 import { credentialMap } from '@/lib/providers.api'
-import { awaitWipeReport, credentialsReady, useWipeProfile, type WipeReport } from '@/lib/wipe.api'
+import { awaitWipeReport, credentialsReady, refusalText, useWipeProfile, type WipeReport } from '@/lib/wipe.api'
 import { WipeCredentialFields, WipeReportView } from './WipeDeploymentModal'
 
 export type DeleteMode = 'record-only' | 'deep'
@@ -59,17 +59,6 @@ interface DeleteResponse {
   /** The machines the state named; the removal destroyed none of them. */
   machines?: { name: string; id?: string; type: string }[]
   note?: string
-}
-
-/** The sentence of a request that did not succeed: the server's note, else its raw text. A 409 or 422 removed nothing. */
-function refusal(status: number, text: string): string {
-  try {
-    const { note } = JSON.parse(text) as { note?: unknown }
-    if (typeof note === 'string' && note) return `${status < 500 ? 'Nothing was removed' : 'The removal is not complete'} (HTTP ${status}): ${note}`
-  } catch {
-    // Not JSON: a plain-text refusal.
-  }
-  return `HTTP ${status}: ${text.slice(0, 400)}`
 }
 
 function RecordReportView({ report, name }: { report: DeleteResponse; name: string }) {
@@ -162,7 +151,7 @@ export function DeleteDeploymentModal({
         )
         if (!res.ok) {
           const text = await res.text()
-          setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
+          setError(refusalText(res.status, text))
           return
         }
         const finished = await awaitWipeReport(deploymentId, () => live.current)
@@ -173,13 +162,14 @@ export function DeleteDeploymentModal({
           `${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}`,
           {
             method: 'DELETE',
-            headers: { Accept: 'application/json' },
+            // The typed domain confirms the closing of a record whose cloud account nothing tells.
+            headers: { Accept: 'application/json', 'X-Confirm-Sovereign-FQDN': confirmText.trim() },
             credentials: 'include',
           },
         )
         const text = await res.text()
         if (!res.ok) {
-          setError(refusal(res.status, text))
+          setError(refusalText(res.status, text))
           setBusy(false)
           return
         }
@@ -349,7 +339,7 @@ export function DeleteDeploymentModal({
           style={{
             marginTop: 8, padding: 8, fontSize: 11,
             background: 'var(--color-bg-2)', color: 'var(--color-danger)',
-            borderRadius: 4, overflowX: 'auto',
+            borderRadius: 4, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
           }}
         >
           {error}

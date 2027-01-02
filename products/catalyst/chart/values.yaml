@@ -1343,6 +1343,26 @@ catalystApi:
   # someone else applied. registryPullConfigEpoch above 0 adds
   # registry-pull-config.json from .../registry-pull-config/e<epoch> (field
   # registry-pull-config.json), for an installation with a provider mirror.
+  #
+  # accounts (CLD-603) names further accounts of one cloud beside that access:
+  #
+  #   clouds:
+  #     <provider>:
+  #       epoch: 1
+  #       keys: [<key>, <key>]
+  #       accounts:
+  #         <name>: {epoch: 1, keys: [<key>, <key>]}
+  #
+  # each read from .../cloud-credential.<provider>.<name>/e<epoch> and mounted as
+  # cloud-credential.<provider>.<name>.<key>. The request that creates an
+  # installation names one in cloudAccounts ({"<provider>": "<name>"}) and never
+  # brings a key of it; the name stays in the record, and the retry, the wipe and
+  # the cleaner use that account only. A request without a name uses the access
+  # above. epoch and keys may be left out where a cloud has named accounts only.
+  # Keep an account mounted while an installation stands in it: without it the
+  # wipe is refused by name. Name one only after every replica of catalyst-api
+  # runs a release that knows accounts: an older one refuses every credential
+  # file beside a name it does not know.
   cloudCredentials:
     secretProviderClass: ""
     clouds: {}
