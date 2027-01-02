@@ -1751,7 +1751,7 @@ With one replica each pod delete is an outage of the store. Its length was not m
 
 ### 2.30 A database does not archive
 
-Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`, for the databases of the platform and of every Organization. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
 
 1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
    ```
@@ -2448,6 +2448,29 @@ Every database of an Organization archives its changes and takes a base backup o
 5. **Use it or remove it.** To bring single rows back, dump them from the restored Cluster into the running one. Delete the restored Cluster afterwards; its volume goes with it, the archive stays.
 
 A Pod of the restore that cannot reach the store: the policy `allow-database-archive` of the namespace opens the way for Pods with the label `cnpg.io/cluster`. An Application that has been removed: §2.38.
+
+### 2.54 The object store runs out of places
+
+Alert `ObjectStorePlacesLow`: more than four of five places for volumes are taken. When none is left, a new bucket accepts no object, a new database has no backup, and a full volume gets no successor. Reading goes on.
+
+What takes a place: each bucket one at its first write, and one more for each 30 GB. A place costs no disk until it is written.
+
+| What | Places |
+|---|---|
+| The platform's own buckets | about 20 |
+| One Application with a database (its archive) | 1 |
+| An Organization with the agent runtime, one website and one workflow engine | 3 |
+| Shipped: 3 servers with 100 each, or 1 server with 300 on a given machine | 300 |
+
+So the shipped number holds 80 such Organizations and keeps 40 places for their growth. An Organization that installs more databases takes one more for each.
+
+1. **How many are taken?** In Grafana, over the metrics store: `sum(SeaweedFS_volumeServer_volumes{type="volume"})` of `sum(SeaweedFS_volumeServer_max_volumes)`; by bucket: `sum by (collection) (SeaweedFS_volumeServer_volumes)`.
+2. **Is it the number or the disk?** A server takes no new volume either when its disk is nearly full, whatever the number says: `kubectl -n seaweedfs exec seaweedfs-volume-0 -- df -h /data`. A full disk needs a larger disk, not more places.
+3. **Raise the number** in the Sovereign's own Git repository: `SEAWEEDFS_VOLUMES_PER_SERVER` under `spec.postBuild.substitute` of the Kustomization that applies the bootstrap kit (slot 18 reads it; the default is 100, and a value there wins over the one of the provider pack). It counts for each server; `SEAWEEDFS_VOLUME_SERVERS` says how many there are. 200 for three servers doubles the store. The number is never lowered under the places that are taken.
+4. Flux applies it, and the volume servers restart one after another. A bucket whose volume lies on the one that restarts does not answer for that moment; an archive tries again by itself.
+5. **Done** when `sum(SeaweedFS_volumeServer_max_volumes)` shows the new number. The alert ends by itself.
+
+The store was full before anybody looked: the Job that makes the bucket of an Application fails with `the object store has no place for volumes left (SEAWEEDFS_VOLUMES_PER_SERVER)`. Raise the number; the Job tries again by itself, within five minutes.
 
 ## §3 — Blueprint authoring
 

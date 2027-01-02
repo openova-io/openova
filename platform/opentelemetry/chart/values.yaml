@@ -287,6 +287,39 @@ opentelemetry-collector:
                 - source_labels: [namespace, __name__]
                   regex: "(ate-system|chargeback|cnpg|gitea|harbor|newapi|notification|ops-records|org-services|powerdns|powerdns-admin|shared-data);.+|.+;(cnpg_pg_stat_archiver_.+|cnpg_collector_pg_wal_archive_status|cnpg_outbox_.+)"
                   action: keep
+      # The metrics port of the object store's volume servers on this node
+      # (bp-seaweedfs, 9327): how many places for volumes they have and how many
+      # are taken, from which
+      # clusters/_template/sovereign-region/observability/object-store-places.yaml
+      # warns before the last one is. The allow files of this namespace and of
+      # seaweedfs (platform/network-policies) open the port. Of some 375 series
+      # of a server two names are sent, the second with one series per bucket.
+      prometheus/seaweedfs:
+        config:
+          scrape_configs:
+            - job_name: seaweedfs
+              scrape_interval: 60s
+              metrics_path: /metrics
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names: [seaweedfs]
+                  selectors:
+                    - role: pod
+                      field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                      label: "app.kubernetes.io/component=volume"
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_container_port_number]
+                  regex: "9327"
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: SeaweedFS_volumeServer_max_volumes|SeaweedFS_volumeServer_volumes
+                  action: keep
     # The refused logins of every PostgreSQL cluster (CNPG), also of one in the
     # namespace of an Organization: PostgreSQL reports them in its log alone.
     # The instance manager writes one JSON record for each line of PostgreSQL's
@@ -348,7 +381,7 @@ opentelemetry-collector:
     service:
       pipelines:
         metrics:
-          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum]
+          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg, prometheus/continuum, prometheus/seaweedfs]
           processors: [memory_limiter, batch]
           exporters: [otlp_http/mimir]
         # What the logs pipeline counts, on its way to the same metric store.

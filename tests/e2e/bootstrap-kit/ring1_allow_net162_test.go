@@ -92,6 +92,8 @@ var n162Edges = []n162Edge{
 	{from: "opentelemetry", to: "powerdns", port: 9187},
 	{from: "opentelemetry", to: "powerdns-admin", port: 9187},
 	{from: "opentelemetry", to: "shared-data", port: 9187},
+	// The places of the object store.
+	{from: "opentelemetry", to: "seaweedfs", port: 9327},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "entity:kube-apiserver", port: 6443},
 	{from: "mimir", to: "entity:kube-apiserver", port: 6443},

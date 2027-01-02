@@ -12,7 +12,10 @@
 #   A3  the series of A1 and A2 pass the last rule of the receiver, in the
 #       namespace of an Organization and of the platform; another series of an
 #       Organization's database does not (the limits of the store are sized for it);
-#   A4  each check can fail.
+#   A4  each check can fail;
+#   A5  object-store-places.yaml: with the shipped number of places (three servers,
+#       100 each) the alert comes above 240 taken ones, over the sum of the servers
+#       and not for a single one, and the receiver forwards the two series it reads.
 #
 # promtool comes from Prometheus' release, by its SHA-256; PROMTOOL_BIN names a
 # binary that is there already.
@@ -149,4 +152,51 @@ sed 's/cnpg_pg_stat_archiver_\.+|//' "$chart_dir/values.yaml" > "$TMP/values.yam
 if a3 "$TMP/values.yaml" > "$TMP/why"; then fail "A4: a receiver that drops the archiver's state is accepted"; fi
 pass "A4 refused: a receiver that drops the archiver's state of an Organization's database"
 
-echo "bp-opentelemetry: the alerts speak for every database the collector reads (A1-A4)"
+places="$rules/object-store-places.yaml"
+cat > "$TMP/places-cases.yaml" <<'EOF'
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: 240 places of 300 are taken, 85 of them on one server; one more from minute 30 on
+    interval: 1m
+    input_series:
+      - {series: 'SeaweedFS_volumeServer_max_volumes{namespace="seaweedfs", pod="seaweedfs-volume-0"}', values: '100x60'}
+      - {series: 'SeaweedFS_volumeServer_max_volumes{namespace="seaweedfs", pod="seaweedfs-volume-1"}', values: '100x60'}
+      - {series: 'SeaweedFS_volumeServer_max_volumes{namespace="seaweedfs", pod="seaweedfs-volume-2"}', values: '100x60'}
+      - {series: 'SeaweedFS_volumeServer_volumes{namespace="seaweedfs", pod="seaweedfs-volume-0", collection="a", type="volume"}', values: '45x60'}
+      - {series: 'SeaweedFS_volumeServer_volumes{namespace="seaweedfs", pod="seaweedfs-volume-0", collection="b", type="volume"}', values: '40x60'}
+      - {series: 'SeaweedFS_volumeServer_volumes{namespace="seaweedfs", pod="seaweedfs-volume-1", collection="a", type="volume"}', values: '80x60'}
+      - {series: 'SeaweedFS_volumeServer_volumes{namespace="seaweedfs", pod="seaweedfs-volume-2", collection="c", type="volume"}', values: '75x29 76x30'}
+    alert_rule_test:
+      - {eval_time: 29m, alertname: ObjectStorePlacesLow, exp_alerts: []}
+      - {eval_time: 40m, alertname: ObjectStorePlacesLow, exp_alerts: []}
+      - eval_time: 46m
+        alertname: ObjectStorePlacesLow
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: seaweedfs, entity_kind: StatefulSet, entity_name: seaweedfs-volume}
+            exp_annotations:
+              summary: "80.33% of the places of the object store seaweedfs are taken. When none is left, a new bucket accepts no object, and a new database has no backup."
+EOF
+judge "$places" "$TMP/places-cases.yaml" > "$TMP/why" 2>&1 || fail "A5: $(cat "$TMP/why")"
+a5() {
+  local m
+  for m in SeaweedFS_volumeServer_max_volumes SeaweedFS_volumeServer_volumes; do
+    passes "$1" prometheus/seaweedfs "$m" || { echo "dropped: $m"; return 1; }
+  done
+  ! passes "$1" prometheus/seaweedfs SeaweedFS_volumeServer_total_disk_size || { echo "forwarded: a series no alert reads"; return 1; }
+}
+a5 "$chart_dir/values.yaml" > "$TMP/why" || fail "A5: $(cat "$TMP/why")"
+pass "A5 the object store's places are alerted above 240 of 300, before the last one is taken"
+refuse_places() {
+  sed "$2" "$places" > "$TMP/bad-rules.yaml"
+  ! cmp -s "$places" "$TMP/bad-rules.yaml" || fail "A5: '$1' changes nothing"
+  if judge "$TMP/bad-rules.yaml" "$TMP/places-cases.yaml" > "$TMP/why" 2>&1; then fail "A5: accepted: $1"; fi
+  pass "A5 refused: $1"
+}
+refuse_places "an alert for each server alone" 's/sum by (namespace)/sum by (namespace, pod)/g'
+refuse_places "an alert when the store is full" 's/> 0.8"/> 0.99"/'
+sed 's/|SeaweedFS_volumeServer_volumes$//' "$chart_dir/values.yaml" > "$TMP/values.yaml"
+if a5 "$TMP/values.yaml" > "$TMP/why"; then fail "A5: a receiver that drops the taken places is accepted"; fi
+pass "A5 refused: a receiver that drops the taken places"
+
+echo "bp-opentelemetry: the alerts speak for every database the collector reads, and for the object store's places (A1-A5)"

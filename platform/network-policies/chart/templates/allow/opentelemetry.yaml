@@ -22,7 +22,9 @@ receiver prometheus/kubelet, target the node's address); catalyst-api on 8080
 receiver prometheus/continuum); the database instances of the platform
 (label cnpg.io/podRole=instance) on 9187, and those of the Organizations by
 the same label and their namespace label openova.io/tier (the receiver
-prometheus/cnpg, which finds them in every namespace); the API server (the pod
+prometheus/cnpg, which finds them in every namespace); the volume servers of
+the object store on their metrics port 9327 (the receiver
+prometheus/seaweedfs); the API server (the pod
 discovery of those receivers, the operator, the hook webhook-gate of slot 19c).
 */ -}}
 {{- define "allow.opentelemetry.rules" }}
@@ -64,6 +66,8 @@ egress:
     toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {cnpg.io/podRole: instance}, matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
     toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs, app.kubernetes.io/component: volume}}]
+    toPorts: [{ports: [{port: "9327", protocol: TCP}]}]
   - toEntities: [host]
     toPorts: [{ports: [{port: "10250", protocol: TCP}]}]
   - toEntities: [kube-apiserver]

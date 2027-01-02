@@ -112,6 +112,7 @@ var n163Edges = []n162Edge{
 	{from: "gitea", to: "seaweedfs", port: 8333},
 	{from: "harbor", to: "seaweedfs", port: 8333},
 	{from: "velero", to: "seaweedfs", port: 8333},
+	{from: "opentelemetry", to: "seaweedfs", port: 9327},
 	{from: "seaweedfs", to: "seaweedfs", port: 8888, peer: true},
 	{from: "seaweedfs", to: "seaweedfs", port: 18888, peer: true},
 	{from: "newapi", to: "vllm", port: 8000},
