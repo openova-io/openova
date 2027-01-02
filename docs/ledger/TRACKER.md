@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2027-01-01T23:30:10Z` |
+| Last refreshed | `2027-01-02T00:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,12 +308,14 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2027-01-01T22:56 | [#12076](https://github.com/openova-io/openova/pull/12076) | #7087 | docs(plan): the ticket of the outside charts' register may c |
+| 2027-01-02T00:08 | [#12074](https://github.com/openova-io/openova/pull/12074) | #7087 | fix(ci): a copied release keeps every proof, a cut-off list  |
 | 2027-01-01T22:55 | [#12073](https://github.com/openova-io/openova/pull/12073) | #12009 | fix(flux): a value that leaves Git leaves an Application, al |
 | 2027-01-01T23:11 | [#12072](https://github.com/openova-io/openova/pull/12072) | #7087 | feat(release): the cut signs a product image that is given b |
 | 2027-01-01T22:31 | [#12071](https://github.com/openova-io/openova/pull/12071) | #12053 | fix(cluster-autoscaler-aws): the record of the cloud calls n |
 | 2027-01-01T21:17 | [#12070](https://github.com/openova-io/openova/pull/12070) | #7087 | docs(plan): the register of charts from other repositories r |
 | 2027-01-01T20:58 | [#12066](https://github.com/openova-io/openova/pull/12066) | #7087 | feat: an Organization gets what its order says, and its owne |
 | 2027-01-01T23:12 | [#12065](https://github.com/openova-io/openova/pull/12065) | #7087 | feat(notification): every parent domain of an installation i |
+| 2027-01-02T00:14 | [#12064](https://github.com/openova-io/openova/pull/12064) | #7087 | feat(ping): real money only with everything in place that ke |
 | 2027-01-01T20:36 | [#12063](https://github.com/openova-io/openova/pull/12063) | #11594 | fix(local-pack): the kits carry slot 17, the record of ended |
 | 2027-01-01T21:45 | [#12062](https://github.com/openova-io/openova/pull/12062) | #7087 | fix(catalyst-api): a removed access ends every support sessi |
 | 2027-01-01T23:09 | [#12061](https://github.com/openova-io/openova/pull/12061) | #7087 | feat(organization): accounts follow their people, sign-outs  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2027-01-01T18:29 | [#12045](https://github.com/openova-io/openova/pull/12045) | #7087 | test(continuum): the bound on lease commits never costs the  |
 | 2027-01-01T20:47 | [#12044](https://github.com/openova-io/openova/pull/12044) | #11902 | fix(ci-runner): the runner's tools, merge queue, night and r |
 | 2027-01-01T17:26 | [#12043](https://github.com/openova-io/openova/pull/12043) | #11554 | fix(organization): an Organization's Git access follows its  |
-| 2027-01-01T14:01 | [#12042](https://github.com/openova-io/openova/pull/12042) | #11932 | docs(plan): 11 tasks whose work is on main carry their merge |
-| 2027-01-01T14:16 | [#12041](https://github.com/openova-io/openova/pull/12041) | #7087 | fix(services): the failover controller writes Git with its o |
 
 ---
 

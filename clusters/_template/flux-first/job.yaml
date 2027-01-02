@@ -1,0 +1,64 @@
+# The step itself (CTL-833; why it exists: ../flux-first.yaml). It gives bp-flux
+# the spec of the release, waits until the new controllers run, and then takes
+# itself and its account away (SEC-656). Where they run already it does only that.
+#
+# A run that failed is replaced without a hand: the Job never counts as failed,
+# the kubelet starts the next run after a pause of at most five minutes, and
+# until one has ended well the kit waits. The Pod keeps the reason of the last
+# run in its termination message. A new release changes the image tag or the
+# generated ConfigMap's name; a Job's template is immutable, so Flux then makes
+# the Job again (the force annotation).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: flux-first
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: flux-first
+    app.kubernetes.io/part-of: sovereign-ops
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  # The largest number the field takes: no count of failed runs ends the Job.
+  backoffLimit: 2147483647
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: flux-first
+        app.kubernetes.io/part-of: sovereign-ops
+    spec:
+      serviceAccountName: flux-first
+      # The node may hold no login for the registry of this image.
+      imagePullSecrets:
+        - name: ghcr-pull
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: flux-first
+          image: ghcr.io/openova-io/openova/sovereign-ops
+          args: [flux-first]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: release
+              mountPath: /etc/flux-first
+              readOnly: true
+      volumes:
+        - name: release
+          configMap:
+            name: flux-first-release
