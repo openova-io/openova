@@ -1722,6 +1722,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "REGISTRY_PATH_XPKG"                 = "proxy-xpkg"
       "REGISTRY_PROXY_PROJECTS_JSON"       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
       "REGISTRY_PULL_SECRET"               = "ghcr-pull"
+      "REGISTRY_PULL_USER"                 = ""
       "REGISTRY_SCHEME"                    = "https"
       "RELEASE_AUTO"                       = "false"
       "RELEASE_CHANNEL"                    = "candidate"
@@ -2417,6 +2418,7 @@ run "an_added_region_asks_its_own_registry_alone" {
 
   variables {
     catalyst_api_url   = ""
+    gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
     harbor_robot_token = "OwnLogin0123"
     ghcr_pull_token    = "OwnLogin0123"
     variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, {
@@ -2432,8 +2434,8 @@ run "an_added_region_asks_its_own_registry_alone" {
   }
 
   assert {
-    condition     = length(nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init)))) > 0 && alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9]+\\.your-objectstorage\\.com)$", m[0]))])])
-    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode(distinct(flatten([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]])))}."
+    condition     = length(nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init)))) > 0 && alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|auth\\.test\\.example\\.com|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9]+\\.your-objectstorage\\.com)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${nonsensitive(jsonencode(distinct(flatten([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]]))))}."
   }
   assert {
     condition     = alltrue([for t in nonsensitive(concat([local.control_plane_cloud_init, local.worker_cloud_init], values(local.secondary_region_cloud_init), values(local.secondary_region_worker_cloud_init))) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])

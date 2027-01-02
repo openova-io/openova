@@ -266,6 +266,7 @@ run "an_added_region_asks_its_own_registry_alone" {
 
   variables {
     catalyst_api_url   = ""
+    gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
     harbor_robot_token = "OwnLogin0123"
     ghcr_pull_token    = "OwnLogin0123"
     variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
@@ -282,10 +283,10 @@ run "an_added_region_asks_its_own_registry_alone" {
 
   assert {
     condition     = length(nonsensitive(values(output.first_boot_document))) > 0 && alltrue([for t in nonsensitive(values(output.first_boot_document)) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|s3\\.example\\.test)$", m[0]))])])
-    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode(distinct(flatten([for t in nonsensitive(values(output.first_boot_document)) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]])))}."
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${nonsensitive(jsonencode(distinct(flatten([for t in nonsensitive(values(output.first_boot_document)) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]]))))}."
   }
   assert {
-    condition     = alltrue([for t in nonsensitive(values(output.first_boot_document)) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
+    condition     = alltrue([for t in nonsensitive(values(output.first_boot_document)) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("REGISTRY_PULL_USER[\\\\\": ]+robot[$]own", t)) == 1 && length(regexall("registry_pull_password[\\\\\": ]+OwnLogin0123", t)) == 1])
     error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
   }
 }

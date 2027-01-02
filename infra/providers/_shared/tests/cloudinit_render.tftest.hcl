@@ -984,10 +984,10 @@ run "own_boot_hetzner" {
   }
 
   # The trait, not a list of addresses: the own registry, the object store the
-  # installation was given, a name inside the cluster, or a node-local or
+  # installation was given, the cloud's own interface, a name inside the cluster, or a node-local or
   # documentation address. Anything else is somebody else's.
   assert {
-    condition     = alltrue([for form, b in output.own_boot : length(b.hosts) > 0 && alltrue([for h in b.hosts : can(regex("^(registry\\.render-test\\.example\\.test|s3\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|[$].*|10\\.0\\.1\\.2(:[0-9]+)?)$", h))])])
+    condition     = alltrue([for form, b in output.own_boot : length(b.hosts) > 0 && alltrue([for h in b.hosts : can(regex("^(registry\\.render-test\\.example\\.test|iam\\.region-1\\.example-cloud\\.test|s3\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|[$].*|10\\.0\\.1\\.2(:[0-9]+)?)$", h))])])
     error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode({ for form, b in output.own_boot : form => b.hosts })}."
   }
 
@@ -1018,11 +1018,10 @@ run "own_boot_hetzner" {
     error_message = "The log must name the document this machine booted, once."
   }
 
-  # The pull Secret is there before the source that needs it, and the kit,
-  # which renders it later, finds its own annotations.
+  # The login of the kit's source is there before that source.
   assert {
-    condition     = length(output.own_secret.rendered) == 1 && try(jsonencode(output.own_secret.rendered[0]) == jsonencode(output.own_secret.kit), false) && output.own_secret.source_ref
-    error_message = "flux-system/ghcr-pull of the first boot differs from the kit's, or the kit's source does not use it."
+    condition     = length(output.own_secret.made) == 1 && try(output.own_secret.made[0] < output.own_secret.source[0], false) && output.own_secret.source_ref
+    error_message = "The first boot must make the login of the kit's source before that source, and the source must name it."
   }
 
   assert {
@@ -1042,10 +1041,10 @@ run "own_boot_huawei" {
   }
 
   # The trait, not a list of addresses: the own registry, the object store the
-  # installation was given, a name inside the cluster, or a node-local or
+  # installation was given, the cloud's own interface, a name inside the cluster, or a node-local or
   # documentation address. Anything else is somebody else's.
   assert {
-    condition     = alltrue([for form, b in output.own_boot : length(b.hosts) > 0 && alltrue([for h in b.hosts : can(regex("^(registry\\.render-test\\.example\\.test|s3\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|[$].*|10\\.0\\.1\\.2(:[0-9]+)?)$", h))])])
+    condition     = alltrue([for form, b in output.own_boot : length(b.hosts) > 0 && alltrue([for h in b.hosts : can(regex("^(registry\\.render-test\\.example\\.test|iam\\.region-1\\.example-cloud\\.test|s3\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|[$].*|10\\.0\\.1\\.2(:[0-9]+)?)$", h))])])
     error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode({ for form, b in output.own_boot : form => b.hosts })}."
   }
 
@@ -1076,11 +1075,10 @@ run "own_boot_huawei" {
     error_message = "The log must name the document this machine booted, once."
   }
 
-  # The pull Secret is there before the source that needs it, and the kit,
-  # which renders it later, finds its own annotations.
+  # The login of the kit's source is there before that source.
   assert {
-    condition     = length(output.own_secret.rendered) == 1 && try(jsonencode(output.own_secret.rendered[0]) == jsonencode(output.own_secret.kit), false) && output.own_secret.source_ref
-    error_message = "flux-system/ghcr-pull of the first boot differs from the kit's, or the kit's source does not use it."
+    condition     = length(output.own_secret.made) == 1 && try(output.own_secret.made[0] < output.own_secret.source[0], false) && output.own_secret.source_ref
+    error_message = "The first boot must make the login of the kit's source before that source, and the source must name it."
   }
 
   assert {

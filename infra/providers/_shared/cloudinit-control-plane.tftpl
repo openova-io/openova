@@ -551,7 +551,7 @@ write_files:
 %{ endif ~}
 %{ endfor ~}
 %{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
-        secretRef: {name: ghcr-pull}
+        secretRef: {name: kit-pull}
 %{ endif ~}
         ref:
           tag: "${variables["RELEASE_VERSION"] != "" ? variables["RELEASE_VERSION"] : "RELEASE_VERSION-is-empty"}"
@@ -1271,23 +1271,9 @@ runcmd:
     kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -
 %{ if lookup(variables, "SOVEREIGN_CONSUME", "") == "local" ~}
   # SOV-697: the kit lies in a private project of the own registry, so its
-  # source needs the pull Secret before the kit, which renders it otherwise
-  # (clusters/_template/bootstrap-secrets/ghcr-pull.yaml, the same annotations).
-    kubectl apply --server-side -f- <<E
-    apiVersion: v1
-    kind: Secret
-    type: kubernetes.io/dockerconfigjson
-    metadata:
-      name: ghcr-pull
-      namespace: flux-system
-      annotations:
-        kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
-        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*"
-        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*"
-    data: {.dockerconfigjson: $(sed -n s/^GHCR_PULL_DOCKERCONFIGJSON=//p bootstrap-seed.env)}
-    E
+  # source needs a login before the kit renders ghcr-pull. kit-pull serves
+  # that source alone and is copied nowhere; the login goes through a pipe.
+    sed -n s/^GHCR_PULL_DOCKERCONFIGJSON=//p bootstrap-seed.env|base64 -d|kubectl -n flux-system create secret generic kit-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
 %{ endif ~}
     kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml
     (exit $?)
@@ -1481,7 +1467,7 @@ runcmd:
         }, k, null) == v) },
         wildcard_cert_issuer              = wildcard_cert_issuer,
         }, { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
-        { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
+        { for k, v in firstboot_sources : k => v if !(k == "registry_pull_user" && (parent_defaults_from_image || lookup(variables, "REGISTRY_PULL_USER", "") != "")) }))}
 runcmd:
   - [sovereign-ops, firstboot, run, --want=${node_content_version}]
 %{ endif ~}

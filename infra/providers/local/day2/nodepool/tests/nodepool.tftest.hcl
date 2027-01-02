@@ -166,7 +166,7 @@ run "node_registry_file_after_the_switch" {
     error_message = "A node born after the switch asks another registry than the Sovereign's own, or has not its login."
   }
   assert {
-    condition     = alltrue([for t in [one([for u in docker_container.node[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])] : strcontains(t, "h=registry.sov.example.test a= r=node-artifacts t=") && length(regexall("ownlogin0123", t)) == 1 && length([for w in ["parent.example", "get.k3s.io", "github.com"] : w if strcontains(t, w)]) == 0])
+    condition     = alltrue([for t in [one([for u in docker_container.node[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])] : strcontains(t, "h=registry.sov.example.test a= r=node-artifacts t=") && length(regexall("ownlogin0123", t)) == 1 && length([for w in ["parent.example", "get.k3s", "github.com"] : w if strcontains(t, w)]) == 0])
     error_message = "A node born after the switch names the parent or a public address, or holds its login outside its registry file."
   }
 }

@@ -52,11 +52,15 @@ own	2	scripts/drive-cutover.sh	copies one missing image from ghcr.io into the re
 own	1	scripts/local-pack.sh	pushes charts to the registry of the local pack
 own	1	tools/guards/cmd/image-path/stub.go	the registry stand-in of the self-tests; asks nobody
 own	4	tools/guards/cmd/tofu-providers/serve.go	serves provider packages to a test; asks nobody
-node	6	infra/providers/_shared/cloudinit-control-plane.tftpl	the first machine reads the node files of its release
-node	3	infra/providers/hetzner/cloudinit-worker.tftpl	a worker reads the k3s install file of its release
-node	3	infra/providers/huawei/cloudinit-worker.tftpl	a worker reads the k3s install file of its release
-node	3	infra/providers/huawei/day2/nodepool/cloudinit-worker.tftpl	a worker reads the k3s install file of its release
-node	3	platform/cluster-autoscaler-hcloud/chart/templates/_worker-cloudinit.tpl	a worker reads the k3s install file of its release
+node	8	infra/providers/_shared/cloudinit-control-plane.tftpl	the first machine reads the node files of its release, from its Sovereign's own registry after the switch
+node	2	infra/providers/aws/cloudinit-worker.tftpl	a worker reads k3s from its Sovereign's own registry after the switch
+node	2	infra/providers/aws/day2/nodepool/cloudinit-worker.tftpl	a worker reads k3s from its Sovereign's own registry after the switch
+node	5	infra/providers/hetzner/cloudinit-worker.tftpl	a worker reads the k3s install file of its release, and k3s from its Sovereign's own registry after the switch
+node	5	infra/providers/huawei/cloudinit-worker.tftpl	a worker reads the k3s install file of its release, and k3s from its Sovereign's own registry after the switch
+node	5	infra/providers/huawei/day2/nodepool/cloudinit-worker.tftpl	a worker reads the k3s install file of its release, and k3s from its Sovereign's own registry after the switch
+node	2	infra/providers/local/cloudinit-worker.tftpl	a worker reads k3s from its Sovereign's own registry after the switch
+node	2	infra/providers/local/day2/nodepool/cloudinit-worker.tftpl	a worker reads k3s from its Sovereign's own registry after the switch
+node	5	platform/cluster-autoscaler-hcloud/chart/templates/_worker-cloudinit.tpl	a worker reads the k3s install file of its release, and k3s from its Sovereign's own registry after the switch
 node	3	products/catalyst/bootstrap/api/internal/machines/runner/worker.go	a machine that joins as a worker reads the k3s install file of its release, in the registry of the Sovereign
 node	12	scripts/check-registry-drain.sh	a throwaway cluster pulls its test images from docker.io or a public mirror of it
 node	1	scripts/ci-runner/install.sh	the check machine pulls the image it runs jobs in

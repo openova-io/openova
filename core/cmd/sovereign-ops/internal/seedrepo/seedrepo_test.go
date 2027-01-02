@@ -519,3 +519,37 @@ func TestSeedRegionsRefusesASecretInTheWiring(t *testing.T) {
 		t.Errorf("%d commits, want none", n)
 	}
 }
+
+// A region added after the hand-over read the kit with the first boot's own
+// Secret. Its repository names the kit's pull Secret, which follows a new login
+// of the registry; a source of any other kind is committed as it is.
+func TestTheCatalogNamesTheKitsPullSecret(t *testing.T) {
+	for _, tc := range []struct{ live, variable, want string }{
+		{"kit-pull", "", "ghcr-pull"},
+		{"kit-pull", "own-pull", "own-pull"},
+		{"ghcr-pull", "own-pull", "ghcr-pull"},
+		{"", "", ""},
+	} {
+		c, w := newCluster(), fake.New()
+		if tc.live != "" {
+			c.objects["OCIRepository/catalog"]["spec"].(map[string]interface{})["secretRef"] = map[string]interface{}{"name": tc.live}
+		}
+		if tc.variable != "" {
+			c.objects["ConfigMap/sovereign-variables"]["data"].(map[string]interface{})["REGISTRY_PULL_SECRET"] = tc.variable
+		}
+		if _, err := seed(c, w); err != nil {
+			t.Fatal(err)
+		}
+		var cat struct {
+			Spec struct {
+				SecretRef struct{ Name string }
+			}
+		}
+		if err := yaml.Unmarshal([]byte(read(t, w, "source-catalog.yaml")), &cat); err != nil {
+			t.Fatal(err)
+		}
+		if cat.Spec.SecretRef.Name != tc.want {
+			t.Errorf("live %q, variable %q: the repository names %q, want %q", tc.live, tc.variable, cat.Spec.SecretRef.Name, tc.want)
+		}
+	}
+}

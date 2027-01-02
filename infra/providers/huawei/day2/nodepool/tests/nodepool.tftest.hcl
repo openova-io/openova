@@ -175,7 +175,48 @@ run "node_registry_file_after_the_switch" {
 
   override_data {
     target = data.huaweicloud_elb_loadbalancers.gateway
-    values = { loadbalancers = [{ name = "catalyst-t01-omani-works-0123abcd-elb-primary", ipv4_address = "10.40.1.9" }] }
+    # A mock names every attribute of the provider's type; the module reads two.
+    values = { loadbalancers = [{
+      autoscaling_enabled        = null
+      availability_zone          = null
+      backend_subnets            = null
+      billing_info               = null
+      charge_mode                = null
+      created_at                 = null
+      cross_vpc_backend          = null
+      deletion_protection_enable = null
+      description                = null
+      enterprise_project_id      = null
+      frozen_scene               = null
+      global_eips                = null
+      gw_flavor_id               = null
+      id                         = null
+      ipv4_address               = "10.40.1.9"
+      ipv4_port_id               = null
+      ipv4_subnet_id             = null
+      ipv6_address               = null
+      ipv6_network_id            = null
+      ipv6_vip_port_id           = null
+      l4_flavor_id               = null
+      l7_flavor_id               = null
+      listeners                  = null
+      loadbalancer_type          = null
+      log_group_id               = null
+      log_topic_id               = null
+      min_l7_flavor_id           = null
+      name                       = "catalyst-t01-omani-works-0123abcd-elb-primary"
+      operating_status           = null
+      pools                      = null
+      protection_reason          = null
+      protection_status          = null
+      provisioning_status        = null
+      public_border_group        = null
+      publicips                  = null
+      type                       = null
+      updated_at                 = null
+      vpc_id                     = null
+      waf_failure_action         = null
+    }] }
   }
 
   assert {
@@ -192,7 +233,7 @@ run "node_registry_file_after_the_switch" {
     error_message = "A node born after the switch asks another registry than the Sovereign's own, or has not its login."
   }
   assert {
-    condition     = strcontains(huaweicloud_compute_instance.node[0].user_data, "\n    h=registry.sov.example.test a=10.40.1.9 r=node-artifacts t=") && length([for w in ["parent.example", "openova-bot", "get.k3s.io", "github.com", "docker.io/", "xpkg.example"] : w if strcontains(huaweicloud_compute_instance.node[0].user_data, w)]) == 0
+    condition     = strcontains(huaweicloud_compute_instance.node[0].user_data, "\n    h=registry.sov.example.test a=10.40.1.9 r=node-artifacts t=") && length([for w in ["parent.example", "openova-bot", "get.k3s", "github.com", "docker.io/", "xpkg.example"] : w if strcontains(huaweicloud_compute_instance.node[0].user_data, w)]) == 0
     error_message = "A node born after the switch names the parent or a public address, or not its registry's private one."
   }
   assert {

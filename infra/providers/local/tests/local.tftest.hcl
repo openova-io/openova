@@ -449,6 +449,7 @@ run "an_added_region_asks_its_own_registry_alone" {
 
   variables {
     catalyst_api_url   = ""
+    gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
     harbor_robot_token = "OwnLogin0123"
     ghcr_pull_token    = "OwnLogin0123"
     variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, {
@@ -464,8 +465,8 @@ run "an_added_region_asks_its_own_registry_alone" {
   }
 
   assert {
-    condition     = length(nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])])) > 0 && alltrue([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*)$", m[0]))])])
-    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode(distinct(flatten([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]])))}."
+    condition     = length(nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])])) > 0 && alltrue([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|172\\.30\\.[0-9.]+(:[0-9]+)?|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${nonsensitive(jsonencode(distinct(flatten([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]]))))}."
   }
   assert {
     condition     = alltrue([for t in nonsensitive([for m in merge(docker_container.control_plane, docker_container.worker) : one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])]) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])

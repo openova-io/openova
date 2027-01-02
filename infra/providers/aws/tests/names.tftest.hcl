@@ -771,6 +771,7 @@ run "an_added_region_asks_its_own_registry_alone" {
 
   variables {
     catalyst_api_url   = ""
+    gitops_repo_url    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
     harbor_robot_token = "OwnLogin0123"
     ghcr_pull_token    = "OwnLogin0123"
     variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
@@ -786,15 +787,15 @@ run "an_added_region_asks_its_own_registry_alone" {
   }
 
   assert {
-    condition     = length(nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content]))) > 0 && alltrue([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9.-]+\\.amazonaws\\.com)$", m[0]))])])
-    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${jsonencode(distinct(flatten([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]])))}."
+    condition     = length(nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content]))) > 0 && alltrue([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : alltrue([for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : can(regex("^(registry\\.sov\\.example\\.test|auth\\.sov\\.example\\.test|[a-z0-9.-]+\\.svc(\\.cluster\\.local)?(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?|169\\.254\\.169\\.254|10\\.[0-9.]+(:[0-9]+)?|[$].*|[a-z0-9.-]+\\.amazonaws\\.com)$", m[0]))])])
+    error_message = "The first boot of an added region names an address that is not the Sovereign's: ${nonsensitive(jsonencode(distinct(flatten([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : [for m in regexall("(?:https?|oci)://([^/\"'\\\\ \n,]+)", t) : m[0]]]))))}."
   }
   assert {
     condition     = alltrue([for t in nonsensitive(concat(values(local.control_plane_render), [aws_s3_object.worker_registries.content])) : !strcontains(t, "parent.example") && !strcontains(t, "openova-bot") && length(regexall("configs[\\\\]*\":{[\\\\]*\"registry.sov.example.test[\\\\]*\":{[\\\\]*\"auth[\\\\]*\":{[\\\\]*\"password[\\\\]*\":[\\\\]*\"OwnLogin0123[\\\\]*\",[\\\\]*\"username[\\\\]*\":[\\\\]*\"robot[$]own", t)) == 1])
     error_message = "A machine of an added region names the parent, or does not log in to the Sovereign's own registry."
   }
   assert {
-    condition     = length(local.worker_user_data) > 0 && alltrue([for name, t in local.worker_user_data : length([for w in ["registry.sov", "OwnLogin0123", "github.com", "get.k3s.io"] : w if strcontains(t, w)]) == 0])
+    condition     = length(local.worker_user_data) > 0 && alltrue([for name, t in local.worker_user_data : length([for w in ["registry.sov", "OwnLogin0123", "github.com", "get.k3s"] : w if strcontains(t, w)]) == 0])
     error_message = "The user data of a worker of an added region holds the login or a registry, or a public address."
   }
 }

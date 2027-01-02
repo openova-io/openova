@@ -611,46 +611,40 @@ func (b *boot) ownHelm(ctx context.Context) error {
 	return b.fetch(ctx, "cilium-chart", "1.20.4", catalystDir+"/cilium.tgz", "")
 }
 
-// ownPullSecret makes the Secret flux-system/ghcr-pull from the login in the
-// seed file, before Flux reads the kit: the kit's source in the own registry
-// needs it, and the kit, which makes the Secret otherwise, lies behind it. The
-// kit never writes an existing one back (its manifest: ssa IfNotPresent), so it
-// gets the annotations the kit would give it. The login goes over the standard
-// input, never into an argument.
+// KitPullSecret is the login of the kit's source, flux-system/catalog, on a
+// machine of an independent Sovereign. The kit lies in a private project of the
+// own registry, and the pull Secret of every other consumer, ghcr-pull, is
+// rendered by the kit. This one serves that source alone and is copied nowhere;
+// the repository of the region names ghcr-pull in its place (package seedrepo).
+const KitPullSecret = "kit-pull"
+
+// ownPullSecret makes KitPullSecret from the login in the seed file, before
+// Flux reads the kit. The login goes through a file of this boot, never into an
+// argument.
 func (b *boot) ownPullSecret(ctx context.Context) error {
 	seed, err := os.ReadFile(b.path(catalystDir + "/" + seedName)) // #nosec G304 -- the seed file this boot placed
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(string(seed), "\n") {
-		if login, ok := strings.CutPrefix(line, loginVariable+"="); ok && login != "" {
-			_, err := b.kubectl(ctx, []byte(fmt.Sprintf(ownPullManifest, pullNamespaces, login)), false, "apply", "--server-side", "-f", "-")
-			return err
+		v, ok := strings.CutPrefix(line, loginVariable+"=")
+		if !ok || v == "" {
+			continue
 		}
+		login, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return fmt.Errorf("%s of %s is not base64", loginVariable, seedName)
+		}
+		file := b.path(filepath.Join(runDir, "kit-pull.json"))
+		err = writeFile(file, login, 0o600)
+		if err == nil {
+			err = b.apply(ctx, "-n", "flux-system", "create", "secret", "generic", KitPullSecret,
+				"--type=kubernetes.io/dockerconfigjson", "--from-file=.dockerconfigjson="+file)
+		}
+		return errors.Join(err, shred(file))
 	}
 	return fmt.Errorf("%s has no %s line", seedName, loginVariable)
 }
-
-// pullNamespaces and ownPullManifest are clusters/_template/bootstrap-secrets/
-// ghcr-pull.yaml, with its value in the place of the seed's variable.
-const (
-	pullNamespaces  = "org-services,catalyst,catalyst-system,gitea,harbor,org-.*,(?!(?:flux-system)$)[a-z][a-z0-9-]*"
-	ownPullManifest = `apiVersion: v1
-kind: Secret
-metadata:
-  name: ghcr-pull
-  namespace: flux-system
-  annotations:
-    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
-    reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: %[1]q
-    reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: %[1]q
-type: kubernetes.io/dockerconfigjson
-data:
-  .dockerconfigjson: %[2]q
-`
-)
 
 // ciliumMachineValues is the ConfigMap the kit's release bp-cilium reads its
 // optional values from. The pack of a given machine leaves it out of Git,

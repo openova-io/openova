@@ -10,13 +10,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-
-	"sigs.k8s.io/yaml"
 )
 
 // addedAfterTheHandOver is a layout's values as the base Workspace renders them
@@ -98,26 +95,29 @@ func TestAnAddedRegionBootsFromItsOwnRegistryAlone(t *testing.T) {
 			}
 			fetched = append(fetched, c.Args[1]+":"+c.Args[2])
 		}
-		if bytes.Contains(c.Stdin, []byte("name: ghcr-pull\n")) {
+		if strings.Contains(line, "create secret generic "+KitPullSecret+" ") {
 			secret = i
-			login := regexp.MustCompile(`\.dockerconfigjson: "([^"]+)"`).FindSubmatch(c.Stdin)
-			if login == nil {
-				t.Fatal("the pull Secret holds no login")
-			}
-			doc, _ := base64.StdEncoding.DecodeString(string(login[1]))
-			own := b.v.Vars()["LOCAL_REGISTRY_HOST"]
-			for _, host := range []string{own, "ghcr.io/openova-io/openova"} {
-				if !strings.Contains(string(doc), `"`+host+`":{"auth":`) {
-					t.Errorf("the pull Secret has no login for %s", host)
-				}
-			}
-			if strings.Contains(string(doc), `"ghcr.io":`) {
-				t.Error("the own login is given to another registry")
+			if !strings.Contains(line, "-n flux-system ") || !strings.Contains(line, "--type=kubernetes.io/dockerconfigjson") {
+				t.Errorf("the pull Secret is made by %s", line)
 			}
 		}
 		if strings.HasSuffix(line, "/flux-bootstrap.yaml") && source < 0 {
 			source = i
 		}
+	}
+	if len(f.logins) != 1 {
+		t.Fatalf("%d pull Secrets were made, want one", len(f.logins))
+	}
+	for _, host := range []string{b.v.Vars()["LOCAL_REGISTRY_HOST"], "ghcr.io/openova-io/openova"} {
+		if !strings.Contains(f.logins[0], `"`+host+`":{"auth":`) {
+			t.Errorf("the pull Secret has no login for %s", host)
+		}
+	}
+	if strings.Contains(f.logins[0], `"ghcr.io":`) {
+		t.Error("the own login is given to another registry")
+	}
+	if left, _ := filepath.Glob(b.path(runDir + "/kit-pull*")); len(left) != 0 {
+		t.Errorf("the login stays on the disk: %v", left)
 	}
 	k3s := strings.ReplaceAll(b.v.Str("k3s_version"), "+", "-")
 	want := []string{"k3s:" + k3s, "k3s-install:" + k3s, "gateway-api-experimental-install:v1.6.1", "helm:v3.18.4", "cilium-chart:1.20.4", "flux-install:v2.8.8"}
@@ -196,26 +196,6 @@ func TestTheLogNamesTheDocument(t *testing.T) {
 	}
 }
 
-// The pull Secret the first boot makes is the one the kit makes.
-func TestThePullSecretIsTheKits(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "clusters/_template/bootstrap-secrets/ghcr-pull.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kit, own map[string]any
-	if err := yaml.Unmarshal(data, &kit); err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal([]byte(fmt.Sprintf(ownPullManifest, pullNamespaces, "x")), &own); err != nil {
-		t.Fatal(err)
-	}
-	delete(kit, "data")
-	delete(own, "data")
-	if !reflect.DeepEqual(kit, own) {
-		t.Errorf("the kit's Secret is\n%v\nthe first boot's\n%v", kit, own)
-	}
-}
-
 // The first machine of a region added after the hand-over has a login for the
 // Sovereign's own registry: in the node's registry file and in the kit's seed.
 func TestAnAddedRegionHasALoginForItsOwnRegistry(t *testing.T) {
@@ -266,7 +246,7 @@ func TestAnAddedRegionHasALoginForItsOwnRegistry(t *testing.T) {
 			if !strings.Contains(source, "oci://"+own+"/") {
 				t.Error("the kit's source is not the own registry")
 			}
-			if !strings.Contains(source, "secretRef: {name: ghcr-pull}") && !strings.Contains(source, "\n  secretRef:") {
+			if !strings.Contains(source, "\n  secretRef: {name: "+KitPullSecret+"}\n") {
 				t.Error("the kit's source names no login, and the own registry keeps the kit in a private project")
 			}
 		})

@@ -711,16 +711,18 @@ locals {
     RELEASE_VERSION             = "2026.12.31"
   })
   own_vars = merge(local.template_vars_by_fixture[var.provider_name], {
-    variables            = local.own_variables
-    catalyst_api_url     = ""
-    gitops_repo_url      = local.fixture_variables.GITOPS_REPO_URL
-    ghcr_pull_username   = ""
-    ghcr_pull_auth_b64   = ""
-    ghcr_pull_token      = local.own_password
-    harbor_robot_token   = local.own_password
-    registry_mirror_yaml = jsonencode({ configs = { (local.own_host) = { auth = { password = local.own_password, username = local.own_user } } }, mirrors = { "*" = { endpoint = ["https://${local.own_host}"] } } })
+    variables        = local.own_variables
+    catalyst_api_url = ""
+    gitops_repo_url  = local.fixture_variables.GITOPS_REPO_URL
+    # The pivot takes the parent's registry mirror out of the inputs.
+    provider_substitutes_yaml = replace(local.template_vars_by_fixture[var.provider_name].provider_substitutes_yaml, "http://192.0.2.10:5000", "")
+    ghcr_pull_username        = ""
+    ghcr_pull_auth_b64        = ""
+    ghcr_pull_token           = local.own_password
+    harbor_robot_token        = local.own_password
+    registry_mirror_yaml      = jsonencode({ configs = { (local.own_host) = { auth = { password = local.own_password, username = local.own_user } } }, mirrors = { "*" = { endpoint = ["https://${local.own_host}"] } } })
   })
-  own_sources = merge(local.image_sources, { registry_host = local.own_host, registry_pull_user = local.own_user, registry_pull_password = local.own_password, kubeconfig_put_url = "" })
+  own_sources = merge(local.image_sources, { registry_host = local.own_host, registry_pull_password = local.own_password, kubeconfig_put_url = "" })
   own_render = { for form, v in var.own_boot ? {
     shell = { node_content_version = "", firstboot_sources = {} }
     image = { node_content_version = local.image_content_version, firstboot_sources = local.own_sources }
@@ -742,7 +744,11 @@ locals {
     seed        = jsondecode(local.own_seed[form].GHCR_PULL_DOCKERCONFIGJSON)
     runcmd      = [for c in yamldecode(local.own_render[form]).runcmd : try(tostring(c), jsonencode(c))]
   } }
-  own_secret = [for c in try(local.own_boot.shell.runcmd, []) : yamldecode(replace(regex("(?s)<<E\n(.*?)\nE\n", c)[0], "/\\$\\([^\n]*\\)/", "X")) if strcontains(c, "name: ghcr-pull")]
+  own_secret = {
+    made       = [for i, c in try(local.own_boot.shell.runcmd, []) : i if strcontains(c, "s/^GHCR_PULL_DOCKERCONFIGJSON=//p bootstrap-seed.env|base64 -d|kubectl -n flux-system create secret generic kit-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin\n")]
+    source     = [for i, c in try(local.own_boot.shell.runcmd, []) : i if strcontains(c, "kubectl apply -f flux-bootstrap.yaml")]
+    source_ref = var.own_boot && strcontains(local.own_files.shell["/var/lib/catalyst/flux-bootstrap.yaml"], "secretRef: {name: kit-pull}")
+  }
 }
 
 output "own_boot" {
@@ -750,5 +756,5 @@ output "own_boot" {
 }
 
 output "own_secret" {
-  value = { rendered = local.own_secret, kit = yamldecode(replace(file("${local.bootstrap_secrets_dir}/ghcr-pull.yaml"), "/\\$\\{[A-Z0-9_]+\\}/", "X")), source_ref = var.own_boot && strcontains(local.own_files.shell["/var/lib/catalyst/flux-bootstrap.yaml"], "secretRef: {name: ghcr-pull}") }
+  value = local.own_secret
 }

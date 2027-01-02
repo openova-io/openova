@@ -218,7 +218,7 @@ run "node_registry_file_after_the_switch" {
     error_message = "The node does not read the object that holds the pool's registry file."
   }
   assert {
-    condition     = length([for w in ["ownlogin0123", "robot$own", "parent.example", "github.com", "get.k3s.io", "registry.sov"] : w if strcontains(aws_instance.node[0].user_data, w)]) == 0 && !contains([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.path], "/etc/rancher/k3s/registries.yaml")
+    condition     = length([for w in ["ownlogin0123", "robot$own", "parent.example", "github.com", "get.k3s", "registry.sov"] : w if strcontains(aws_instance.node[0].user_data, w)]) == 0 && !contains([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.path], "/etc/rancher/k3s/registries.yaml")
     error_message = "The user data of a node born after the switch holds its login, the parent or a public address."
   }
   assert {

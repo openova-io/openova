@@ -252,7 +252,7 @@ func renderFlux(v Values) (string, error) {
 		w("  insecure: true")
 	}
 	if v.consumesOwn() {
-		w("  secretRef: {name: ghcr-pull}") // the own registry keeps the kit in a private project
+		w("  secretRef: {name: " + KitPullSecret + "}") // the own registry keeps the kit in a private project
 	}
 	w("  ref:", `    tag: "`+coalesce(vars["RELEASE_VERSION"], "RELEASE_VERSION-is-empty")+`"`,
 		"  verify: {provider: cosign,secretRef: {name: release-signing-key}}",
