@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +17,8 @@ import (
 // TestMachineKindsGrantedToTheCatalystAPI ties the kinds of the group
 // machines.openova.io the cache registers (DefaultKinds, which the run routes
 // and the Machines page read through) to the rules of catalyst-api's
-// ClusterRole (INF-455). The template carries no Helm directive, so the file is
-// the rendered role. It holds three things:
+// ClusterRole (INF-455). The template carries no Helm directive but comments, so
+// the file without those comments is the rendered role. It holds three things:
 //   - the three rules of the group, verb by verb: machines and machinesources
 //     read-only; machineruns read, created and updated (no patch, no delete);
 //     patchpolicies and maintenancewindows read-only; scanpolicies and
@@ -33,6 +34,9 @@ func TestMachineKindsGrantedToTheCatalystAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Helm drops a template comment with all that stands in it, so a rule inside
+	// one is not granted: it goes before the rules are read.
+	raw = regexp.MustCompile(`(?s)\{\{(- )?/\*.*?\*/( -)?\}\}`).ReplaceAll(raw, nil)
 	if bytes.Contains(raw, []byte("{{")) {
 		t.Fatal("the ClusterRole template carries a Helm directive: render it before reading its rules")
 	}
